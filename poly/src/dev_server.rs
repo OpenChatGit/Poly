@@ -76,7 +76,7 @@ pub(super) fn run_dev_server(path: &str, port: u16, open_browser: bool) -> Resul
     println!();
     println!("  {}POLY{} v{}  {}dev server{}", CYAN, RESET, VERSION, DIM, RESET);
     println!();
-    println!("  {}>{} Local:   {}http://localhost:{}{}", GREEN, RESET, CYAN, port, RESET);
+    println!("  {}>{} Local:   {}http://127.0.0.1:{}{}", GREEN, RESET, CYAN, port, RESET);
     println!("  {}>{} Entry:   {}{}{}", DIM, RESET, DIM, entry.display(), RESET);
     println!();
 
@@ -344,7 +344,7 @@ pub(super) fn run_dev_server(path: &str, port: u16, open_browser: bool) -> Resul
 
     if open_browser {
         let url = if let Some(vite_port) = vite_port { format!("http://127.0.0.1:{vite_port}") }
-            else { format!("http://localhost:{}", port) };
+            else { format!("http://127.0.0.1:{}", port) };
         let _ = open_in_browser(&url);
     }
 

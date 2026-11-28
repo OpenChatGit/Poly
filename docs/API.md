@@ -134,7 +134,7 @@ poly run       # launch the app
 
 Use `poly dev --native` while developing a desktop app. It opens the native Poly window against the editable frontend and starts Vite with HMR when the project has a Vite setup. HTML, CSS, JavaScript, and imported assets update without running `poly build` after each change. `poly run --native` also uses the live frontend unless `--release` is set or the app is running from a packaged bundle.
 
-`poly dev` reports its backend and Vite URLs. If the configured backend port is already occupied, Poly selects a free port and reports the change. It chooses an available Vite port and passes it to Vite with strict port handling, avoiding accidental connections to another project's server.
+`poly dev` reports its backend and Vite URLs. If the configured backend port is already served by another process, Poly selects a free port and reports the change. It chooses an available Vite port and passes it to Vite with strict port handling, avoiding accidental connections to another project's server.
 
 Run `poly ai-info` for machine-readable agent guidance, or `poly ai-info --format markdown` for a readable version with the current project workflow, platform limits, and documentation paths.
 
@@ -2301,7 +2301,7 @@ team_id = "YOURTEAMID"
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `port` | number | 3000 | Port for dev server |
+| `port` | number | 3000 | Preferred port for the development server; Poly moves to a free port when it is unavailable. Release runs and packaged apps always use an OS-assigned port |
 | `devtools` | boolean | false | Enable DevTools in native mode |
 | `reload_interval` | number | 2000 | Hot reload polling interval (ms) |
 Lucide and other SVG icons used inside the page are rendered by the WebView as vector graphics; Poly does not rasterize those HTML icons. Native window and tray icons use the operating system's image pipeline: use PNG for cross-platform assets and a multi-size ICO on Windows. SVG is a source format for generating native icon sets, not a native titlebar icon format.
@@ -2591,10 +2591,16 @@ Configure the development server in `poly.toml`:
 
 ```toml
 [dev]
-port = 3000  # Custom port (default: auto-find free port)
+port = 3000  # Preferred port; Poly uses a free port if this one is taken
 ```
 
-If `port = 0` or not specified, Poly will automatically find a free port.
+`port` is a preference for development only. Poly checks whether the port is
+actually free before using it, because a bind can succeed while another process
+already answers on that port, and selects a free port when it is taken. Release
+runs (`poly run --native --release`) and packaged apps ignore `port` and always
+bind an OS-assigned port, so an installed app never competes for a fixed port
+with whatever else is running. If `port = 0` or not specified, Poly uses an
+OS-assigned port.
 
 ---
 

@@ -30,6 +30,33 @@ fn resolve_configured_icon(icon_path: Option<&str>, app_root: &Path) -> Option<s
     resolved.is_file().then_some(resolved)
 }
 
+/// Loopback host used for every URL Poly builds for its own server.
+///
+/// `localhost` can resolve to `::1` before `127.0.0.1`, so a process bound to the
+/// IPv6 wildcard (a Docker port mapping, for example) receives Poly's requests
+/// even though Poly listens on IPv4 loopback. Addressing the literal IPv4
+/// loopback guarantees the request reaches Poly's own listener.
+const LOCAL_SERVER_HOST: &str = "127.0.0.1";
+
+/// Return true when something already accepts connections on `port`.
+///
+/// A successful `TcpListener::bind` does not prove the port is free. On macOS a
+/// listener on the IPv6 wildcard shares the port with an IPv4 loopback bind, so
+/// the bind succeeds while requests to `localhost` reach the other process.
+/// Probing first stops a configured port from silently handing the window to an
+/// unrelated application.
+fn port_is_taken(port: u16) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    [
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+    ]
+    .into_iter()
+    .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok())
+}
+
 /// Bind Poly's local asset server, falling back to an OS-assigned port when the
 /// requested one is taken. Returns the listener and the port it really holds,
 /// so callers build URLs from the bound port instead of the requested one.
@@ -37,14 +64,19 @@ fn resolve_configured_icon(icon_path: Option<&str>, app_root: &Path) -> Option<s
 fn bind_local_server(requested_port: u16) -> std::io::Result<(std::net::TcpListener, u16)> {
     use std::net::TcpListener;
 
-    let (listener, port_was_busy) = match TcpListener::bind(("127.0.0.1", requested_port)) {
-        Ok(listener) => (listener, false),
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-            let fallback = TcpListener::bind(("127.0.0.1", 0))
-                .or_else(|_| TcpListener::bind(("127.0.0.1", find_free_port().unwrap_or(9473))))?;
-            (fallback, true)
+    let requested_port_taken = requested_port != 0 && port_is_taken(requested_port);
+    let (listener, port_was_busy) = if requested_port_taken {
+        (TcpListener::bind((LOCAL_SERVER_HOST, 0))?, true)
+    } else {
+        match TcpListener::bind((LOCAL_SERVER_HOST, requested_port)) {
+            Ok(listener) => (listener, false),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                let fallback = TcpListener::bind((LOCAL_SERVER_HOST, 0))
+                    .or_else(|_| TcpListener::bind((LOCAL_SERVER_HOST, find_free_port().unwrap_or(9473))))?;
+                (fallback, true)
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
     };
     let port = listener.local_addr()?.port();
     if port_was_busy && requested_port != 0 {
@@ -154,6 +186,31 @@ mod asset_path_tests {
             Some(app_root.join("assets/duck.png"))
         );
         fs::remove_dir_all(app_root).unwrap();
+    }
+
+    /// A Docker-style mapping listens on the IPv6 wildcard, which shares a port
+    /// with an IPv4 loopback bind on macOS. Binding alone therefore reports
+    /// success while the port belongs to another process, so the port must be
+    /// probed and Poly must fall back instead of serving into a dead listener.
+    #[test]
+    fn treats_a_port_held_on_the_ipv6_wildcard_as_taken() {
+        use super::{bind_local_server, port_is_taken, LOCAL_SERVER_HOST};
+        use std::net::TcpListener;
+
+        let Ok(wildcard) = TcpListener::bind(("::", 0)) else {
+            return; // No IPv6 on this host; nothing to guard against.
+        };
+        let port = wildcard.local_addr().unwrap().port();
+
+        assert!(port_is_taken(port), "a listening port must read as taken");
+
+        let (listener, bound_port) = bind_local_server(port).unwrap();
+        assert_ne!(bound_port, port, "Poly must not reuse an occupied port");
+        assert_eq!(
+            listener.local_addr().unwrap().ip().to_string(),
+            LOCAL_SERVER_HOST
+        );
+        drop(wildcard);
     }
 }
 
@@ -322,7 +379,7 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
         println!();
         println!("  {}POLY{} {}  {}browser mode{}", CYAN, RESET, VERSION, DIM, RESET);
         println!();
-        println!("  {}>{} Local server: http://localhost:{}", DIM, RESET, port);
+        println!("  {}>{} Local server: http://{}:{}", DIM, RESET, LOCAL_SERVER_HOST, port);
         println!("  {}>{} UI height: {}px", DIM, RESET, ui_height);
         println!("  {}>{} Window: {}x{}", DIM, RESET, browser_width, browser_height);
         println!("  {}>{} Start URL: {}", DIM, RESET, start_url);
@@ -443,7 +500,7 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
             .map(|path| path.to_string_lossy().to_string());
 
         // Use URL instead of HTML content
-        let ui_url = format!("http://localhost:{}/index.html", port);
+        let ui_url = format!("http://{}:{}/index.html", LOCAL_SERVER_HOST, port);
 
         let config = poly::BrowserConfig {
             title: title.clone(),
@@ -602,7 +659,14 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
     // Bind the listener before anything uses the port, so the WebView URL, the
     // Vite proxy target, and the printed URL all agree with the port actually
     // held. A busy configured port falls back to an OS-assigned one.
-    let (listener, port) = match bind_local_server(dev_port) {
+    //
+    // `[dev] port` only configures development. A release run and a packaged
+    // `.app` must not claim a fixed port: it makes the app contend with whatever
+    // else on the machine owns that number (a Docker service on 3000, for
+    // example) and offers nothing, since the window loads the assets Poly
+    // serves itself. Request 0 so the OS assigns a private port.
+    let requested_server_port = if release || is_bundled { 0 } else { dev_port };
+    let (listener, port) = match bind_local_server(requested_server_port) {
         Ok(bound) => bound,
         Err(error) => {
             eprintln!("{}error{}: Could not start Poly's local server: {}", RED, RESET, error);
@@ -613,7 +677,7 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
     println!();
     println!("  {}POLY{} {}  {}native{}", CYAN, RESET, VERSION, DIM, RESET);
     println!();
-    println!("  {}>{} Local server: http://localhost:{}", DIM, RESET, port);
+    println!("  {}>{} Local server: http://{}:{}", DIM, RESET, LOCAL_SERVER_HOST, port);
     println!("  {}>{} Web dir: {}", DIM, RESET, web_dir.display());
 
     // Look for window icon file (PNG for taskbar/dock)
@@ -1223,7 +1287,7 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
 
     #[cfg(feature = "native")]
     let mut vite_process = if use_vite_dev_server {
-        let backend_url = format!("http://127.0.0.1:{port}");
+        let backend_url = format!("http://{}:{}", LOCAL_SERVER_HOST, port);
         // `project_path` is usually relative, and this command runs with
         // `current_dir(project_path)`; resolve the CLI first or the path is doubled.
         let vite_cli = std::path::absolute(project_path.join("node_modules/vite/bin/vite.js"))
@@ -1289,10 +1353,10 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
     let url = if vite_process.is_some() {
         format!("http://127.0.0.1:{vite_port}")
     } else {
-        format!("http://localhost:{}", port)
+        format!("http://{}:{}", LOCAL_SERVER_HOST, port)
     };
     #[cfg(not(feature = "native"))]
-    let url = format!("http://localhost:{}", port);
+    let url = format!("http://{}:{}", LOCAL_SERVER_HOST, port);
 
     #[cfg(all(feature = "native", feature = "experimental-virtual-drive"))]
     poly::native::register_shutdown_hook(native_app::shutdown_all);
