@@ -11,6 +11,11 @@
 # Requires Docker Desktop and XQuartz (https://www.xquartz.org/) with
 # XQuartz -> Settings -> Security -> "Allow connections from network clients"
 # turned on.
+#
+# Desktop notifications need a D-Bus session bus and a notification daemon,
+# neither of which a bare container has. This script starts a private session
+# bus and dunst inside the container, so `poly.notification.show()` draws on the
+# same XQuartz display as the app window instead of failing to connect.
 
 set -euo pipefail
 
@@ -182,6 +187,66 @@ docker exec "$CONTAINER" bash -c \
   || fail "The container cannot reach the XQuartz display. Restart XQuartz and run this again."
 info "Container can reach the XQuartz display"
 
+# ------------------------------------------------- notifications (D-Bus) ----
+# Desktop notifications need a D-Bus session bus and a daemon listening on it. A
+# bare container has neither, so `poly.notification.show()` fails with
+# "failed to connect to unix:path=/run/user/0/bus: No such file or directory".
+# Start a private session bus and dunst inside the container, with dunst drawing
+# on the same XQuartz display as the app.
+#
+# The packages are installed on every run rather than inside the toolchain block
+# above: that block is skipped once Cargo exists, so a container built before
+# notifications were supported would never pick them up.
+NOTIFY_PACKAGES="dbus dbus-x11 dunst libnotify-bin"
+if ! docker exec "$CONTAINER" bash -c 'command -v dbus-launch >/dev/null && command -v dunst >/dev/null'; then
+  info "Installing notification support (D-Bus + dunst)"
+  note "apt-get install $NOTIFY_PACKAGES"
+  run_streamed "export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y $NOTIFY_PACKAGES"
+fi
+
+# Both are restarted on every run so a stale bus or socket from a previous run
+# cannot linger and be reused.
+docker exec "$CONTAINER" bash -c "pkill -f 'dunst' >/dev/null 2>&1 || true; \
+  pkill -f 'dbus-daemon --session' >/dev/null 2>&1 || true; \
+  rm -rf /tmp/poly-dbus /tmp/poly-dunst.log" >/dev/null 2>&1 || true
+
+docker exec "$CONTAINER" bash -c "
+  set -e
+  mkdir -p /tmp/poly-dbus
+  eval \"\$(dbus-launch --sh-syntax)\"
+  printf '%s\n' \"\$DBUS_SESSION_BUS_ADDRESS\" > /tmp/poly-dbus/address
+  XAUTHORITY=/root/.Xauthority DISPLAY=host.docker.internal:0 \
+    nohup dunst > /tmp/poly-dunst.log 2>&1 &
+  # dunst claims org.freedesktop.Notifications asynchronously; wait for it so the
+  # first notification is not sent to a bus with no daemon yet listening.
+  for _ in \$(seq 1 40); do
+    if dbus-send --session --dest=org.freedesktop.DBus --type=method_call \
+        --print-reply /org/freedesktop/DBus org.freedesktop.DBus.ListNames \
+        2>/dev/null | grep -q 'org.freedesktop.Notifications'; then
+      exit 0
+    fi
+    sleep 0.25
+  done
+  echo 'dunst did not register with D-Bus:' >&2
+  cat /tmp/poly-dunst.log >&2 || true
+  exit 1
+" || {
+  # Notifications are a side feature; a failure here must not stop the app from
+  # launching. Say so plainly instead of letting the problem resurface later as
+  # an opaque notification error.
+  printf '\033[33mwarning:\033[0m %s\n' "could not start D-Bus + dunst in the container." >&2
+  printf '         Notification calls will fail with an explanation instead of drawing a toast.\n' >&2
+}
+
+DBUS_ADDRESS="$(docker exec "$CONTAINER" cat /tmp/poly-dbus/address 2>/dev/null | tr -d '\r\n' || true)"
+if [[ -n "$DBUS_ADDRESS" ]]; then
+  DBUS_ENV="DBUS_SESSION_BUS_ADDRESS='$DBUS_ADDRESS'"
+  info "Notifications ready (dunst on $DBUS_ADDRESS)"
+else
+  DBUS_ENV=""
+  info "Notifications unavailable; the app will still run"
+fi
+
 # ------------------------------------------------------------------ build ----
 if [[ $REBUILD -eq 1 ]] || ! docker exec "$CONTAINER" test -x "$BINARY"; then
   info "Building the poly CLI; the first build takes several minutes"
@@ -210,6 +275,7 @@ info "Launching the sample app on the XQuartz display"
 docker exec -d "$CONTAINER" bash -c "cd $SAMPLE && \
   XAUTHORITY=/root/.Xauthority \
   DISPLAY=host.docker.internal:0 \
+  $DBUS_ENV \
   LIBGL_ALWAYS_SOFTWARE=1 \
   nohup $BINARY run --native $SAMPLE >> /tmp/poly.log 2>&1"
 
