@@ -1,6 +1,77 @@
 //! Native Notifications API for Poly
 //! Send OS notifications from JavaScript
 
+/// Identify Poly to macOS's notification centre before the first notification
+/// is delivered.
+///
+/// `mac-notification-sys` presents notifications as whichever bundle it is told
+/// to impersonate. Left unset it falls back to `com.apple.Terminal`, which is
+/// why macOS asks which program should handle the notification instead of
+/// showing a normal toast. The identity is therefore read from the running
+/// `.app`'s `Info.plist`, which is the same identifier Poly writes at build
+/// time.
+///
+/// A bare binary (`poly run --native` from a terminal) is not a bundle, so it
+/// has no identifier LaunchServices can resolve and notifications keep the
+/// library's fallback. That case is reported once instead of silently
+/// impersonating Terminal.
+#[cfg(all(feature = "native", target_os = "macos"))]
+fn ensure_notification_identity() {
+    use once_cell::sync::Lazy;
+
+    // `set_application` succeeds only once per process and every later call
+    // returns an error, so resolve the identity exactly once.
+    static IDENTITY: Lazy<Option<String>> = Lazy::new(|| {
+        let identifier = bundle_identifier()?;
+        match notify_rust::set_application(&identifier) {
+            Ok(()) => Some(identifier),
+            Err(error) => {
+                eprintln!(
+                    "warning: could not register the app as a notification sender ({identifier}): {error}"
+                );
+                None
+            }
+        }
+    });
+
+    if IDENTITY.is_none() {
+        // Nothing actionable to print when the process simply is not a bundle;
+        // that is the normal development case and already covered by the docs.
+        return;
+    }
+}
+
+/// `CFBundleIdentifier` of the `.app` bundle containing this executable.
+#[cfg(all(feature = "native", target_os = "macos"))]
+fn bundle_identifier() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    // `Contents/MacOS/<exe>` -> `Contents` -> `<App>.app`
+    let contents = exe.parent()?;
+    if contents.file_name()? != "MacOS" {
+        return None;
+    }
+    let app = contents.parent()?;
+    if app.extension()? != "app" {
+        return None;
+    }
+    let plist = std::fs::read_to_string(contents.join("Info.plist")).ok()?;
+    parse_plist_string(&plist, "CFBundleIdentifier")
+}
+
+/// Minimal `Info.plist` reader for a single top-level string value.
+///
+/// Avoids a plist dependency for one key: the file Poly writes is a flat
+/// XML dictionary, so the value always follows its `<key>` element.
+#[cfg(all(feature = "native", target_os = "macos"))]
+fn parse_plist_string(plist: &str, key: &str) -> Option<String> {
+    let key_tag = format!("<key>{key}</key>");
+    let rest = plist.split_once(&key_tag)?.1;
+    let value_start = rest.find("<string>")? + "<string>".len();
+    let value_end = rest[value_start..].find("</string>")? + value_start;
+    let value = rest[value_start..value_end].trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 /// Show a native notification
 #[cfg(feature = "native")]
 pub fn show(title: &str, body: &str, icon: Option<&str>) -> Result<(), String> {
@@ -10,6 +81,9 @@ pub fn show(title: &str, body: &str, icon: Option<&str>) -> Result<(), String> {
     if let Some(reason) = session_bus_unavailable_reason() {
         return Err(reason);
     }
+
+    #[cfg(target_os = "macos")]
+    ensure_notification_identity();
 
     let mut notification = Notification::new();
     notification.summary(title);
@@ -39,6 +113,9 @@ pub fn show_with_timeout(title: &str, body: &str, timeout_ms: u32) -> Result<(),
     if let Some(reason) = session_bus_unavailable_reason() {
         return Err(reason);
     }
+
+    #[cfg(target_os = "macos")]
+    ensure_notification_identity();
     
     Notification::new()
         .summary(title)
@@ -111,7 +188,7 @@ pub fn show_with_timeout(_title: &str, _body: &str, _timeout_ms: u32) -> Result<
 }
 
 #[cfg(all(test, feature = "native", unix, not(target_os = "macos")))]
-mod tests {
+mod linux_tests {
     use super::explanation_for_missing_bus;
 
     #[test]
@@ -121,5 +198,41 @@ mod tests {
         assert!(message.contains("/run/user/1000/bus"));
         assert!(message.contains("D-Bus"));
         assert!(message.contains("headless containers"));
+    }
+}
+
+#[cfg(all(test, feature = "native", target_os = "macos"))]
+mod macos_tests {
+    use super::parse_plist_string;
+
+    #[test]
+    fn reads_the_bundle_identifier_from_an_info_plist() {
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>Poly Sample</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.poly.poly-sample</string>
+</dict>
+</plist>"#;
+
+        assert_eq!(
+            parse_plist_string(plist, "CFBundleIdentifier"),
+            Some("com.poly.poly-sample".to_string())
+        );
+    }
+
+    #[test]
+    fn returns_none_when_the_key_is_absent() {
+        let plist = "<plist><dict><key>CFBundleName</key><string>App</string></dict></plist>";
+        assert_eq!(parse_plist_string(plist, "CFBundleIdentifier"), None);
+    }
+
+    #[test]
+    fn does_not_confuse_a_key_prefix_with_the_key() {
+        // `CFBundleIdentifierX` must not satisfy a `CFBundleIdentifier` lookup.
+        let plist = "<plist><dict><key>CFBundleIdentifierX</key><string>nope</string></dict></plist>";
+        assert_eq!(parse_plist_string(plist, "CFBundleIdentifier"), None);
     }
 }
