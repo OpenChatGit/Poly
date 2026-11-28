@@ -8,6 +8,39 @@ use crate::config::PolyConfig;
 #[cfg(feature = "native")]
 use std::sync::Mutex;
 
+/// Attach a WebView to a tao window.
+///
+/// On GTK (X11/Wayland) the WebView must be packed into the window's default
+/// GTK box via `build_gtk` instead of `build(&window)`. wry's `build` path wraps
+/// the X11 window in a second GTK toplevel whose child never receives a paint,
+/// so the window draws as a blank GTK background with no page content. Packing
+/// into the window's own box lets GTK size and paint the WebView.
+///
+/// Gated on `unix` without macOS: those are the GTK platforms. Windows has no
+/// GTK, so it must keep using `build` below rather than referencing
+/// `tao::platform::unix`.
+#[cfg(all(feature = "native", unix, not(target_os = "macos")))]
+fn attach_webview(
+    builder: wry::WebViewBuilder<'_>,
+    window: &tao::window::Window,
+) -> Result<wry::WebView, wry::Error> {
+    use tao::platform::unix::WindowExtUnix;
+    use wry::WebViewBuilderExtUnix;
+
+    let vbox = window
+        .default_vbox()
+        .expect("tao window should provide a default GTK box on Unix");
+    builder.build_gtk(vbox)
+}
+
+#[cfg(all(feature = "native", not(all(unix, not(target_os = "macos")))))]
+fn attach_webview(
+    builder: wry::WebViewBuilder<'_>,
+    window: &tao::window::Window,
+) -> Result<wry::WebView, wry::Error> {
+    builder.build(window)
+}
+
 #[cfg(feature = "native")]
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
@@ -335,12 +368,14 @@ pub fn run_native_window(html: &str, config: NativeConfig) -> Result<(), Box<dyn
         config.background_color
     };
 
-    let webview = WebViewBuilder::new()
-        .with_html(html)
-        .with_devtools(config.dev_tools)
-        .with_transparent(config.transparent)
-        .with_background_color(bg_color)
-        .build(&window)?;
+    let webview = attach_webview(
+        WebViewBuilder::new()
+            .with_html(html)
+            .with_devtools(config.dev_tools)
+            .with_transparent(config.transparent)
+            .with_background_color(bg_color),
+        &window,
+    )?;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -532,7 +567,7 @@ pub fn run_native_url(url: &str, config: NativeConfig) -> Result<(), Box<dyn std
         format!("{}\n{}", polyview_js, theme_js)
     };
 
-    let webview = wry::WebViewBuilder::new()
+    let webview_builder = wry::WebViewBuilder::new()
         .with_url(url)
         .with_devtools(config.dev_tools)
         .with_transparent(config.transparent)
@@ -578,8 +613,8 @@ pub fn run_native_url(url: &str, config: NativeConfig) -> Result<(), Box<dyn std
                 }
                 _ => {}
             }
-        })
-        .build(&window)?;
+        });
+    let webview = attach_webview(webview_builder, &window)?;
 
     let window_for_tray = Arc::clone(&window);
 
