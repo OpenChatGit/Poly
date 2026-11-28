@@ -35,11 +35,69 @@ fn ensure_notification_identity() {
     });
 
     if IDENTITY.is_none() {
-        // Nothing actionable to print when the process simply is not a bundle;
-        // that is the normal development case and already covered by the docs.
-        return;
+        eprintln!(
+            "warning: this process is not a macOS app bundle, so it cannot post notifications \
+             as itself. Run the packaged .app to receive alerts."
+        );
     }
 }
+
+/// Open the OS notification settings for this app.
+///
+/// Notification permission is granted outside the app, and the notification
+/// client reports neither denial nor impersonation as an error, so a user
+/// cannot tell from a successful call whether an alert was actually shown.
+/// Offering a way to reach the settings pane is the only reliable remedy.
+pub fn open_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        // Ventura and later use the Notifications extension pane; the `id`
+        // parameter selects this app when the system recognises its bundle.
+        // Monterey and earlier use the older preference pane.
+        let urls: Vec<String> = match bundle_identifier() {
+            Some(identifier) => vec![
+                format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={identifier}"),
+                "x-apple.systempreferences:com.apple.Notifications-Settings.extension".to_string(),
+                "x-apple.systempreferences:com.apple.preference.notifications".to_string(),
+            ],
+            None => vec![
+                "x-apple.systempreferences:com.apple.Notifications-Settings.extension".to_string(),
+                "x-apple.systempreferences:com.apple.preference.notifications".to_string(),
+            ],
+        };
+
+        let mut last_error = None;
+        for url in urls {
+            match std::process::Command::new("open").arg(&url).status() {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(status) => last_error = Some(format!("`open` exited with {status}")),
+                Err(error) => last_error = Some(error.to_string()),
+            }
+        }
+        Err(format!(
+            "Could not open macOS notification settings: {}",
+            last_error.unwrap_or_else(|| "no settings URL was accepted".to_string())
+        ))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:notifications"])
+            .status()
+            .map(|_| ())
+            .map_err(|error| format!("Could not open Windows notification settings: {error}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Err(
+            "Linux delivers notifications through the desktop environment's notification \
+             daemon, which has no per-app permission screen to open. Delivery failures are \
+             reported by the daemon itself."
+                .to_string(),
+        )
+    }
+}
+
 
 /// `CFBundleIdentifier` of the `.app` bundle containing this executable.
 #[cfg(all(feature = "native", target_os = "macos"))]

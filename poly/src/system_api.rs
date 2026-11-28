@@ -909,6 +909,19 @@ pub(super) fn handle_system_api(fn_name: &str, args: &serde_json::Value) -> Stri
                 serde_json::json!({"error": "Native feature not enabled"}).to_string()
             }
         }
+        "__poly_notification_open_settings" => {
+            #[cfg(feature = "native")]
+            {
+                match poly::notification::open_settings() {
+                    Ok(_) => serde_json::json!({"result": true}).to_string(),
+                    Err(e) => serde_json::json!({"error": e}).to_string(),
+                }
+            }
+            #[cfg(not(feature = "native"))]
+            {
+                serde_json::json!({"error": "Native feature not enabled"}).to_string()
+            }
+        }
         // Deep Link APIs
         "__poly_deeplink_register" => {
             let protocol = args.get("protocol").and_then(|v| v.as_str()).unwrap_or("");

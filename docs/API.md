@@ -1265,6 +1265,29 @@ await poly.notification.showWithTimeout('Saved', 'Changes have been saved', 5000
 await poly.notification.showWithTimeout('✓', 'Action successful', 3000);
 ```
 
+### `poly.notification.openSettings()`
+
+Opens the operating system's notification settings for this app.
+
+On macOS, alerts are enabled per application under System Settings → Notifications,
+and the setting starts disabled for a newly installed app. A successful
+`poly.notification.show()` therefore does **not** prove the user saw anything: the
+macOS notification client reports neither a denial nor a missing identity as an
+error. Call this from a "nothing appeared" hint rather than replacing the
+notification itself.
+
+On Windows this opens Settings → Notifications. Linux has no per-application
+notification permission screen, so the call reports that instead.
+
+**Returns:** `Promise<boolean>`
+
+```javascript
+await poly.notification.show('Exported', 'Your file is ready.');
+
+// Give the user a direct route to the setting when a toast may have been hidden.
+await poly.notification.openSettings();
+```
+
 ---
 
 ## Dialogs
