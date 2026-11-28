@@ -107,9 +107,18 @@ mod tests {
     #[test]
     fn absolute_paths_ignore_the_app_data_root() {
         let root = std::env::temp_dir().join("poly-app-data");
+        // Path absoluteness is host-dependent: a leading `/` is rooted but not
+        // absolute on Windows (it has no drive prefix), so it is joined to the
+        // root rather than returned as-is. Use a path that is absolute on the
+        // platform running the test.
+        let absolute = if cfg!(windows) {
+            std::path::PathBuf::from(r"C:\Temp\poly-probe\report.txt")
+        } else {
+            std::path::PathBuf::from("/var/tmp/poly-probe/report.txt")
+        };
         assert_eq!(
-            resolve_path_with(Some(&root), "/var/tmp/report.txt"),
-            std::path::PathBuf::from("/var/tmp/report.txt")
+            resolve_path_with(Some(&root), &absolute.to_string_lossy()),
+            absolute
         );
     }
 
