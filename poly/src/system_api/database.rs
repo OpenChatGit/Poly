@@ -22,13 +22,24 @@ pub(super) fn handle_db_request(fn_name: &str, args: &serde_json::Value) -> Stri
                 let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(":memory:");
 
                 // Additional check for file path if not in-memory
-                if path != ":memory:" {
-                    if let Err(e) = poly::permissions::checks::fs_write(path) {
+                let path = if path == ":memory:" {
+                    path.to_string()
+                } else {
+                    let resolved = crate::user_data::resolve_path(path);
+                    if let Err(e) = poly::permissions::checks::fs_write(&resolved.to_string_lossy()) {
                         return serde_json::json!({"error": e}).to_string();
                     }
-                }
+                    if let Some(parent) = resolved.parent() {
+                        if parent.as_os_str().is_empty() {
+                            // Relative path with no app data root; SQLite creates it.
+                        } else if let Err(e) = std::fs::create_dir_all(parent) {
+                            return serde_json::json!({"error": e.to_string()}).to_string();
+                        }
+                    }
+                    resolved.to_string_lossy().into_owned()
+                };
 
-                match rusqlite::Connection::open(path) {
+                match rusqlite::Connection::open(&path) {
                     Ok(conn) => {
                         let id = DB_COUNTER.fetch_add(1, Ordering::SeqCst);
                         DB_CONNECTIONS.lock().unwrap().insert(id, conn);

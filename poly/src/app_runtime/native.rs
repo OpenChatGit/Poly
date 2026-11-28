@@ -289,6 +289,25 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
             .to_string()
     };
 
+    // A packaged app must never write relative paths against its working
+    // directory: LaunchServices starts a macOS `.app` in `/`, and a signed
+    // bundle is read-only, so `poly.fs.write("notes.txt")` would fail with
+    // EROFS. Point relative app paths at a per-user data directory instead.
+    let writable_root = if is_bundled {
+        match crate::user_data::ensure_app_data_dir(&title) {
+            Ok(path) => {
+                crate::user_data::set_app_data_dir(path.clone());
+                Some(path)
+            }
+            Err(error) => {
+                eprintln!("{}warning{}: {}", YELLOW, RESET, error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     // Check for [browser] section in poly.toml OR --browser flag
     // Must be an actual section, not a comment
     #[cfg(feature = "native")]
@@ -679,6 +698,9 @@ pub(crate) fn run_native_app(project_path: &Path, release: bool, browser_flag: b
     println!();
     println!("  {}>{} Local server: http://{}:{}", DIM, RESET, LOCAL_SERVER_HOST, port);
     println!("  {}>{} Web dir: {}", DIM, RESET, web_dir.display());
+    if let Some(root) = &writable_root {
+        println!("  {}>{} App data: {}", DIM, RESET, root.display());
+    }
 
     // Look for window icon file (PNG for taskbar/dock)
     // Check bundle/assets first, then project assets

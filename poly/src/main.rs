@@ -13,6 +13,7 @@ mod native_app;
 mod polyview_proxy;
 mod scaffold;
 mod system_api;
+mod user_data;
 mod dev_server;
 mod app_build;
 use app_build::{build_app, extract_toml_value};

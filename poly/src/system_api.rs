@@ -331,10 +331,11 @@ pub(super) fn handle_system_api(fn_name: &str, args: &serde_json::Value) -> Stri
         // File System
         "__poly_fs_read" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(error) = poly::permissions::checks::fs_read(path) {
+            let resolved = crate::user_data::resolve_path(path);
+            if let Err(error) = poly::permissions::checks::fs_read(&resolved.to_string_lossy()) {
                 return serde_json::json!({"error": error}).to_string();
             }
-            match fs::read_to_string(path) {
+            match fs::read_to_string(&resolved) {
                 Ok(content) => serde_json::json!({"result": content}).to_string(),
                 Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
             }
@@ -342,28 +343,36 @@ pub(super) fn handle_system_api(fn_name: &str, args: &serde_json::Value) -> Stri
         "__poly_fs_write" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(error) = poly::permissions::checks::fs_write(path) {
+            let resolved = crate::user_data::resolve_path(path);
+            if let Err(error) = poly::permissions::checks::fs_write(&resolved.to_string_lossy()) {
                 return serde_json::json!({"error": error}).to_string();
             }
-            match fs::write(path, content) {
+            if let Some(parent) = resolved.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    return serde_json::json!({"error": e.to_string()}).to_string();
+                }
+            }
+            match fs::write(&resolved, content) {
                 Ok(_) => serde_json::json!({"result": true}).to_string(),
                 Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
             }
         }
         "__poly_fs_exists" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(error) = poly::permissions::checks::fs_read(path) {
+            let resolved = crate::user_data::resolve_path(path);
+            if let Err(error) = poly::permissions::checks::fs_read(&resolved.to_string_lossy()) {
                 return serde_json::json!({"error": error}).to_string();
             }
-            let exists = Path::new(path).exists();
+            let exists = resolved.exists();
             serde_json::json!({"result": exists}).to_string()
         }
         "__poly_fs_read_dir" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            if let Err(error) = poly::permissions::checks::fs_read(path) {
+            let resolved = crate::user_data::resolve_path(path);
+            if let Err(error) = poly::permissions::checks::fs_read(&resolved.to_string_lossy()) {
                 return serde_json::json!({"error": error}).to_string();
             }
-            match fs::read_dir(path) {
+            match fs::read_dir(&resolved) {
                 Ok(entries) => {
                     let files: Vec<serde_json::Value> = entries
                         .filter_map(|e| e.ok())
@@ -386,18 +395,19 @@ pub(super) fn handle_system_api(fn_name: &str, args: &serde_json::Value) -> Stri
             if path.is_empty() {
                 return serde_json::json!({"error": "A path is required."}).to_string();
             }
-            if let Err(error) = poly::permissions::checks::fs_write(path) {
+            let resolved = crate::user_data::resolve_path(path);
+            if let Err(error) = poly::permissions::checks::fs_write(&resolved.to_string_lossy()) {
                 return serde_json::json!({"error": error}).to_string();
             }
-            let metadata = match std::fs::metadata(path) {
+            let metadata = match std::fs::metadata(&resolved) {
                 Ok(metadata) => metadata,
                 Err(e) => return serde_json::json!({"error": e.to_string()}).to_string(),
             };
             let result = if metadata.is_dir() {
                 // remove_dir refuses non-empty directories; recursive delete is intentionally not offered.
-                std::fs::remove_dir(path)
+                std::fs::remove_dir(&resolved)
             } else {
-                std::fs::remove_file(path)
+                std::fs::remove_file(&resolved)
             };
             match result {
                 Ok(_) => serde_json::json!({"result": true}).to_string(),
