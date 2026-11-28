@@ -81,10 +81,15 @@ on('clipboard-read', async () => {
 on('note-save', async () => {
   await poly.fs.write(NOTE_PATH, noteInput.value);
   showOutput(noteOutput, `wrote ${NOTE_PATH}`);
-  setStatus(`Saved ${NOTE_PATH} in the app's working directory.`, 'ok');
+  setStatus(`Saved ${NOTE_PATH} to the app's data directory.`, 'ok');
 });
 
 on('note-load', async () => {
+  if (!(await poly.fs.exists(NOTE_PATH))) {
+    showOutput(noteOutput, `${NOTE_PATH} is not on disk`);
+    setStatus('Nothing to load.', 'info');
+    return;
+  }
   const text = await poly.fs.read(NOTE_PATH);
   noteInput.value = text;
   showOutput(noteOutput, text);

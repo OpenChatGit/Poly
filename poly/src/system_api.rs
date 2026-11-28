@@ -337,6 +337,10 @@ pub(super) fn handle_system_api(fn_name: &str, args: &serde_json::Value) -> Stri
             }
             match fs::read_to_string(&resolved) {
                 Ok(content) => serde_json::json!({"result": content}).to_string(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({
+                    "error": format!("File not found: {}", resolved.display())
+                })
+                .to_string(),
                 Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
             }
         }
